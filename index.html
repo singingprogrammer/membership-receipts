@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2A374C">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Receipts">
+<title>Membership Receipts</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+  :root { --navy: #2A374C; --navy2: #3d4f6b; --bg: #f3f4f7; --card: #fff; --ink: #1d2330; --muted: #667085;
+    --line: #dde1e8; --ok: #1f7a4d; --warn: #b54708; --bad: #b42318; --accent: #c99a2e; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; }
+  body { font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: var(--ink);
+    background: var(--bg); padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+  header { background: var(--navy); color: #fff; padding: calc(10px + env(safe-area-inset-top)) 16px 12px;
+    display: flex; align-items: center; gap: 12px; position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; font-weight: 600; }
+  header .sub { font-size: 12px; opacity: .75; display: block; font-weight: 400; }
+  header button { background: none; border: 0; color: #fff; font-size: 22px; padding: 4px 6px; }
+  main { padding: 14px 14px 24px; max-width: 640px; margin: 0 auto; }
+  nav { position: fixed; bottom: 0; left: 0; right: 0; background: #fff; border-top: 1px solid var(--line);
+    display: flex; padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
+  nav button { flex: 1; border: 0; background: none; padding: 8px 2px 9px; font-size: 11px; color: var(--muted);
+    display: flex; flex-direction: column; align-items: center; gap: 2px; position: relative; }
+  nav button svg { width: 24px; height: 24px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+  nav button.on { color: var(--navy); font-weight: 600; }
+  nav .badge { position: absolute; top: 4px; left: 55%; background: var(--bad); color: #fff; border-radius: 9px;
+    font-size: 10px; padding: 1px 5px; font-weight: 700; }
+  h2 { font-size: 20px; margin: 4px 0 12px; }
+  h3 { font-size: 15px; margin: 18px 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .card { background: var(--card); border-radius: 12px; padding: 14px; margin-bottom: 12px;
+    box-shadow: 0 1px 2px rgba(16,24,40,.06); }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; font-weight: 600; }
+  label:first-child { margin-top: 0; }
+  input, select, textarea { width: 100%; font: inherit; padding: 11px 12px; border: 1px solid var(--line);
+    border-radius: 9px; background: #fff; color: var(--ink); }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--navy2); border-color: transparent; }
+  .row { display: flex; gap: 10px; } .row > * { flex: 1; min-width: 0; }
+  .btn { display: block; width: 100%; border: 0; border-radius: 10px; padding: 14px; font: inherit; font-weight: 600;
+    background: var(--navy); color: #fff; margin-top: 12px; text-align: center; text-decoration: none; }
+  .btn.alt { background: #e8ebf1; color: var(--navy); }
+  .btn.bad { background: #fde8e7; color: var(--bad); }
+  .btn:disabled { opacity: .45; }
+  .btn.small { display: inline-block; width: auto; padding: 8px 12px; font-size: 14px; margin: 6px 6px 0 0; }
+  .list { background: var(--card); border-radius: 12px; overflow: hidden; box-shadow: 0 1px 2px rgba(16,24,40,.06); }
+  .item { padding: 12px 14px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
+  .item:last-child { border-bottom: 0; }
+  .item.tap { cursor: pointer; } .item.tap:active { background: #f5f6f9; }
+  .item .main { flex: 1; min-width: 0; } .item .t { font-weight: 600; }
+  .item .s { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+  .item .amt { font-weight: 700; white-space: nowrap; }
+  .pill { font-size: 12px; padding: 2px 8px; border-radius: 10px; font-weight: 600; white-space: nowrap; }
+  .pill.ok { background: #e3f4ea; color: var(--ok); } .pill.warn { background: #fef0e1; color: var(--warn); }
+  .pill.bad { background: #fde8e7; color: var(--bad); } .pill.grey { background: #eef0f4; color: var(--muted); }
+  .note { background: #fff7e6; border: 1px solid #f3d69b; color: #6b4a00; border-radius: 10px; padding: 10px 12px;
+    font-size: 14px; margin-bottom: 12px; }
+  .note.info { background: #eef3fb; border-color: #c8d6ee; color: #23395d; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .search { position: relative; }
+  .suggest { position: absolute; left: 0; right: 0; top: 100%; background: #fff; border: 1px solid var(--line);
+    border-radius: 9px; margin-top: 4px; z-index: 4; max-height: 260px; overflow: auto; box-shadow: 0 8px 20px rgba(0,0,0,.12); }
+  .suggest div { padding: 11px 12px; border-bottom: 1px solid var(--line); }
+  .suggest div:last-child { border-bottom: 0; }
+  .months { display: flex; flex-wrap: wrap; gap: 8px; }
+  .months button { border: 1px solid var(--line); background: #fff; border-radius: 18px; padding: 8px 12px; font: inherit;
+    font-size: 14px; color: var(--ink); }
+  .months button.on { background: var(--navy); border-color: var(--navy); color: #fff; }
+  .months button .o { font-size: 11px; display: block; opacity: .8; }
+  .summary { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: 15px; }
+  .summary:last-child { border-bottom: 0; } .summary b { font-size: 17px; }
+  .big { font-size: 28px; font-weight: 700; color: var(--navy); }
+  .seg { display: flex; background: #e8ebf1; border-radius: 10px; padding: 3px; gap: 3px; }
+  .seg button { flex: 1; border: 0; background: none; padding: 9px 4px; border-radius: 8px; font: inherit; font-size: 14px; color: var(--navy); }
+  .seg button.on { background: #fff; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+  .counts { display: flex; gap: 8px; margin: 10px 0; } .counts div { flex: 1; text-align: center; background: #fff;
+    border-radius: 10px; padding: 8px 4px; font-size: 12px; color: var(--muted); } .counts b { display: block; font-size: 20px; color: var(--ink); }
+  dialog { border: 0; border-radius: 14px; padding: 18px; width: min(92vw, 420px); }
+  dialog::backdrop { background: rgba(10,15,25,.5); }
+  .toast { position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    background: #1d2330; color: #fff; padding: 10px 16px; border-radius: 20px; font-size: 14px; z-index: 20; opacity: 0;
+    transition: opacity .2s; pointer-events: none; max-width: 90vw; text-align: center; }
+  .toast.show { opacity: 1; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Membership Receipts<span class="sub" id="subtitle"></span></h1>
+  <button id="settingsBtn" aria-label="Settings" title="Settings">&#9881;</button>
+</header>
+<main id="view"></main>
+<nav id="tabs">
+  <button data-tab="pay"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/></svg>Take payment</button>
+  <button data-tab="receipts"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>Receipts</button>
+  <button data-tab="paid"><svg viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>Who's paid</button>
+  <button data-tab="members"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 010 7M18 14.5c1.8.7 3 2.6 3.5 5.5"/></svg>Members</button>
+  <button data-tab="handover"><svg viewBox="0 0 24 24"><path d="M4 12h12M12 6l6 6-6 6"/><path d="M20 4v16"/></svg>Hand over<span class="badge hidden" id="handBadge"></span></button>
+</nav>
+<div class="toast" id="toast"></div>
+<dialog id="dlg"><div id="dlgBody"></div></dialog>
+<script src="jspdf.umd.min.js"></script>
+<script src="zip.js"></script>
+<script src="receipt.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
