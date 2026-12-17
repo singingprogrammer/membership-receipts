@@ -3,7 +3,8 @@
 A web app saved to the phone's home screen (iPhone or Android). It works without signal and keeps everything on
 the phone. See `docs/Phone-app-plan.md` for what it does and the files it exchanges with Society Accounts.
 
-- `index.html`, `app.js`: the app; `receipt.js`: the receipt as PDF and email text; `zip.js`: the handover file.
+- `index.html`, `app.js`: the app; `receipt.js`: the receipt as PDF and email text. (`zip.js` is no longer used: since
+  17 December 2026 the handover is sent as a .txt and the PDFs as separate attachments, because Android will not share a .zip.)
 - `jspdf.umd.min.js`: jsPDF 2.5.2 (MIT licence, `jspdf-LICENSE.txt`), makes the PDFs on the phone.
 - `sw.js`, `manifest.webmanifest`, icons: offline use and the home-screen icon.
 

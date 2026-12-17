@@ -12,15 +12,18 @@
   function defaults() {
     return {
       settings: { society: '', heading: '', subtitle: 'Official Membership Payment Receipt', feeDescription: 'Membership Fee',
+        rehearsalDescription: '',
         fee: 0, prefix: '', next: 1, digits: 4, contactEmail: '', contactPhone: '', signature: '', thanks: '',
-        treasurerEmail: '', method: 'Cash' },
-      members: [], accountPayments: [], payments: [], handovers: [], membersLoaded: null, exported: null
+        treasurerEmail: '', method: 'Cash', sessionFee: 500 },
+      members: [], accountPayments: [], accountMonths: [], payments: [], handovers: [], membersLoaded: null, exported: null,
+      cash: { opening: 0, openingDate: null, out: [] }
     };
   }
   var db;
   try { db = JSON.parse(localStorage.getItem(KEY)) || defaults(); } catch (e) { db = defaults(); }
   (function upgrade() { var d = defaults(); for (var k in d) if (db[k] === undefined) db[k] = d[k];
-    for (var s in d.settings) if (db.settings[s] === undefined) db.settings[s] = d.settings[s]; })();
+    for (var s in d.settings) if (db.settings[s] === undefined) db.settings[s] = d.settings[s];
+    if (!db.cash.out) db.cash.out = []; })();
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(db)); }
     catch (e) { alert('This phone would not save the change (' + e.message + '). Save a backup from Settings.'); }
@@ -73,11 +76,17 @@
 
   /* What each member owes for a month, from the payments taken on this phone. */
   function allocated(memberId, month) {
-    var sum = 0;
-    db.payments.forEach(function (p) { if (p.memberId === memberId && p.status !== 'cancelled')
+    var sum = 0, m0 = member(memberId), mine = {};
+    db.payments.forEach(function (p) { mine[p.number] = true; if (p.memberId === memberId && p.status !== 'cancelled')
       p.months.forEach(function (m) { if (m.month === month) sum += m.amount; }); });
+    /* Months the accounts know were paid (old Word receipts, and handovers already imported), not counted twice. */
+    if (m0 && m0.no != null) db.accountMonths.forEach(function (a) {
+      if (a.no === m0.no && a.month === month && !(a.receipt && mine[a.receipt])) sum += a.amount; });
     return sum;
   }
+  function perRehearsal(m) { return !!(m && m.rehearsalFee > 0); }
+  function rehearsalDescription() { var s = db.settings;
+    return s.rehearsalDescription || (s.feeDescription || 'Membership Fee').replace(/Membership Fee/i, 'Rehearsal Fee'); }
   function remaining(memberId, month) { return Math.max(0, db.settings.fee - allocated(memberId, month)); }
   function accountsFor(m) { return m.no == null ? [] : db.accountPayments.filter(function (a) { return a.no === m.no; })
     .sort(function (a, b) { return b.date.localeCompare(a.date); }); }
@@ -89,9 +98,10 @@
   function overdue() { var p = pendingHandover(); if (!p.length) return false;
     var oldest = p.reduce(function (o, x) { return x.createdAt < o ? x.createdAt : o; }, p[0].createdAt);
     return (Date.now() - new Date(oldest).getTime()) > 7 * 864e5; }
-  function badge() { var n = pendingHandover().length, b = $('#handBadge');
+  function pendingOut() { return db.cash.out.filter(function (o) { return !o.handedOver; }).sort(function (a, b) { return a.date.localeCompare(b.date); }); }
+  function badge() { var n = pendingHandover().length + pendingOut().length, b = $('#handBadge');
     b.textContent = n; b.classList.toggle('hidden', n === 0); }
-  function reference(months) {
+  function monthsReference(months) {
     if (!months.length) return '';
     var a = months[0], b = months[months.length - 1];
     var name = function (k) { return R.monthName(k).split(' ')[0]; };
@@ -99,15 +109,26 @@
     if (a.slice(0, 4) === b.slice(0, 4)) return (months.length === 2 ? name(a) + ' and ' : name(a) + ' to ') + name(b) + ' Membership';
     return R.monthName(a) + ' to ' + R.monthName(b) + ' Membership';
   }
+  function reference(months, sessions) {
+    sessions = sessions || [];
+    var r = monthsReference(months);
+    if (!sessions.length) return r;
+    var t = sessions.length === 1 ? 'Rehearsal ' + R.longDate(sessions[0]) : sessions.length + ' rehearsals';
+    return r ? r + ' and ' + (sessions.length === 1 ? 'rehearsal ' + R.longDate(sessions[0]) : t) : t;
+  }
+
 
   /* ---------- files out ---------- */
-  function shareOrDownload(blob, name, title, text) {
-    var file = new File([blob], name, { type: blob.type });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      return navigator.share({ files: [file], title: title, text: text }).then(function () { return 'shared'; },
-        function (e) { if (e && e.name === 'AbortError') return 'cancelled'; download(blob, name); return 'downloaded'; });
+  function shareOrDownload(blob, name, title, text) { return shareFiles([{ blob: blob, name: name }], title, text); }
+  /* Shares files to another app (email); where the phone cannot, saves them to its downloads. */
+  function shareFiles(list, title, text) {
+    var files = list.map(function (f) { return new File([f.blob], f.name, { type: f.blob.type }); });
+    if (navigator.canShare && navigator.canShare({ files: files })) {
+      return navigator.share({ files: files, title: title, text: text }).then(function () { return 'shared'; },
+        function (e) { if (e && e.name === 'AbortError') return 'cancelled'; list.forEach(function (f) { download(f.blob, f.name); }); return 'downloaded'; });
     }
-    download(blob, name); return Promise.resolve('downloaded');
+    list.forEach(function (f, i) { setTimeout(function () { download(f.blob, f.name); }, i * 400); });
+    return Promise.resolve('downloaded');
   }
   function download(blob, name) {
     var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
@@ -145,6 +166,7 @@
     else if (t === 'paid') renderPaid();
     else if (t === 'members') renderMembers();
     else if (t === 'handover') renderHandover();
+    else if (t === 'cash') renderCash();
     else renderPay(s);
     badge();
   }
@@ -153,20 +175,24 @@
   var form = null;
   function newForm(memberId) {
     return { memberId: memberId || null, date: today(), months: [], amount: '', touched: false, method: db.settings.method || 'Cash',
-      reference: '', refTouched: false };
+      reference: '', refTouched: false, sessions: [] };
   }
+  /* The fee for one rehearsal session: the member's own, else the society's. */
+  function sessionFee(m) { return perRehearsal(m) ? m.rehearsalFee : (db.settings.sessionFee || 500); }
   function defaultMonths(memberId) {
     var now = monthOf(today()), out = [];
     for (var i = -3; i < 0; i++) { var k = addMonths(now, i); if (allocated(memberId, k) > 0 && remaining(memberId, k) > 0) out.push(k); }
     for (var j = 0; j < 24; j++) { var m = addMonths(now, j); if (remaining(memberId, m) > 0) { out.push(m); break; } }
     return out;
   }
-  function due() { return form.months.reduce(function (s, k) { return s + remaining(form.memberId, k); }, 0); }
+  function due() { var m = member(form.memberId);
+    return form.months.reduce(function (s, k) { return s + remaining(form.memberId, k); }, 0) + form.sessions.length * sessionFee(m); }
 
   function renderPay(memberId) {
     if (!form || (memberId && form.memberId !== memberId)) form = newForm(memberId);
-    if (form.memberId && !form.months.length) form.months = defaultMonths(form.memberId);
     var m = form.memberId ? member(form.memberId) : null;
+    if (m && !perRehearsal(m) && !form.months.length && !form.sessions.length && !form.cleared) form.months = defaultMonths(form.memberId);
+    if (m && perRehearsal(m) && !form.sessions.length && !form.cleared) form.sessions = [form.date];
     var html = '';
     if (overdue()) html += '<div class="note">Some payments have not been handed over to the treasurer for more than a week. ' +
       '<a href="#" id="goHand">Hand them over</a>.</div>';
@@ -180,27 +206,35 @@
       '<div><label>Method</label><select id="method">' + METHODS.map(function (x) {
         return '<option' + (x === form.method ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select></div></div>';
     if (m) {
-      html += '<label>Months it covers</label><div class="months" id="months">';
-      var now = monthOf(today());
-      for (var i = -3; i < 12; i++) {
-        var k = addMonths(now, i), left = remaining(m.id, k), on = form.months.indexOf(k) >= 0;
-        var sub = left === 0 ? 'paid' : (left < db.settings.fee ? 'owes ' + money(left) : '');
-        html += '<button data-m="' + k + '" class="' + (on ? 'on' : '') + '"' + (left === 0 ? ' disabled style="opacity:.45"' : '') + '>' +
-          shortMonth(k) + (sub ? '<span class="o">' + sub + '</span>' : '') + '</button>';
+      var reh = perRehearsal(m), fee = sessionFee(m);
+      if (reh) html += '<div class="note info" style="margin-top:12px">' + esc(m.forename) + ' pays ' + money(fee) + ' for each rehearsal they attend.</div>';
+      else {
+        html += '<label>Months it covers</label><div class="months" id="months">';
+        var now = monthOf(today());
+        for (var i = -3; i < 12; i++) {
+          var k = addMonths(now, i), left = remaining(m.id, k), on = form.months.indexOf(k) >= 0;
+          var sub = left === 0 ? 'paid' : (left < db.settings.fee ? 'owes ' + money(left) : '');
+          html += '<button data-m="' + k + '" class="' + (on ? 'on' : '') + '"' + (left === 0 ? ' disabled style="opacity:.45"' : '') + '>' +
+            shortMonth(k) + (sub ? '<span class="o">' + sub + '</span>' : '') + '</button>';
+        }
+        html += '</div>';
       }
-      html += '</div>';
+      html += '<label>' + (reh ? 'Rehearsals it covers' : 'Rehearsal sessions as well (' + money(fee) + ' each)') + '</label><div class="months" id="sessions">' +
+        form.sessions.map(function (d, i) { return '<button class="on" data-s="' + i + '">' + R.longDate(d) + '<span class="o">tap to remove</span></button>'; }).join('') +
+        '</div><div class="row" style="margin-top:8px;align-items:center"><input type="date" id="sdate" value="' + form.date + '">' +
+        '<button class="btn small alt" id="sadd" style="flex:0 0 auto;margin:0">Add session</button></div>';
       var d = due();
       if (!form.touched) form.amount = d ? pounds(d) : '';
-      if (!form.refTouched) form.reference = reference(form.months);
+      if (!form.refTouched) form.reference = reference(form.months, form.sessions);
       html += '<div class="row"><div><label>Amount paid (&pound;)</label><input id="amount" inputmode="decimal" value="' + esc(form.amount) + '"></div>' +
-        '<div><label>Due for these months</label><input disabled value="' + money(d) + '"></div></div>';
+        '<div><label>Due</label><input disabled value="' + money(d) + '"></div></div>';
       html += '<label>Reference</label><input id="ref" value="' + esc(form.reference) + '">';
       var paid = pence(form.amount);
       if (!isNaN(paid) && paid > 0) {
         var out = Math.max(0, d - paid);
         html += '<div style="margin-top:12px"><div class="summary"><span>Total paid</span><b>' + money(paid) + '</b></div>' +
           '<div class="summary"><span>Outstanding balance</span><span>' + money(out) + '</span></div>' +
-          (paid > d ? '<div class="note" style="margin-top:8px">That is ' + money(paid - d) + ' more than is due for the months chosen. Choose another month, or carry on if that is right.</div>' : '') + '</div>';
+          (paid > d ? '<div class="note" style="margin-top:8px">That is ' + money(paid - d) + ' more than is due. Add a month or a session, or carry on if that is right.</div>' : '') + '</div>';
       }
       html += '<button class="btn" id="make">Make receipt ' + esc(nextNumber().number) + '</button>';
     }
@@ -208,7 +242,14 @@
     view.innerHTML = html;
     if ($('#goHand')) $('#goHand').onclick = function (e) { e.preventDefault(); go('handover'); };
     if ($('#goMem')) $('#goMem').onclick = function (e) { e.preventDefault(); go('members'); };
-    $('#date').onchange = function () { form.date = this.value || today(); };
+    $('#date').onchange = function () { var old = form.date; form.date = this.value || today();
+      if (m && perRehearsal(m) && form.sessions.length === 1 && form.sessions[0] === old) form.sessions = [form.date];
+      renderPay(); };
+    $$('#sessions button').forEach(function (b) { b.onclick = function () { form.sessions.splice(+b.dataset.s, 1); form.cleared = true; form.touched = false; renderPay(); }; });
+    if ($('#sadd')) $('#sadd').onclick = function () { var v = $('#sdate').value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return toast('Choose the rehearsal date.');
+      if (form.sessions.indexOf(v) >= 0) return toast('That session is already on.');
+      form.sessions.push(v); form.sessions.sort(); form.touched = false; renderPay(); };
     $('#method').onchange = function () { form.method = this.value; };
     if ($('#chg')) $('#chg').onclick = function () { form = newForm(); renderPay(); };
     var who = $('#who');
@@ -221,14 +262,14 @@
           : '<div class="muted">No one of that name. Add them in Members.</div>';
         sug.classList.remove('hidden');
         $$('[data-id]', sug).forEach(function (el) { el.onclick = function () {
-          form.memberId = el.dataset.id; form.months = defaultMonths(form.memberId); form.touched = false; form.refTouched = false; renderPay(); }; });
+          form.memberId = el.dataset.id; form.months = []; form.sessions = []; form.cleared = false; form.touched = false; form.refTouched = false; renderPay(); }; });
       };
       if (!memberId) setTimeout(function () { who.focus(); }, 50);
     }
     $$('#months button').forEach(function (b) { b.onclick = function () {
       var k = b.dataset.m, i = form.months.indexOf(k);
       if (i >= 0) form.months.splice(i, 1); else form.months.push(k);
-      form.months.sort(); form.touched = false; renderPay(); }; });
+      form.months.sort(); form.cleared = true; form.touched = false; renderPay(); }; });
     if ($('#amount')) $('#amount').onchange = function () { form.amount = this.value; form.touched = true; renderPay(); };
     if ($('#ref')) $('#ref').oninput = function () { form.reference = this.value; form.refTouched = true; };
     if ($('#make')) $('#make').onclick = makeReceipt;
@@ -238,15 +279,18 @@
     var m = member(form.memberId), paid = pence($('#amount').value);
     form.amount = $('#amount').value; form.reference = $('#ref').value;
     if (!m) return toast('Choose the member.');
-    if (!form.months.length) return toast('Choose the month or months it covers.');
+    if (!form.months.length && !form.sessions.length) return toast('Choose the months or rehearsal sessions it covers.');
     if (isNaN(paid) || paid <= 0) return toast('Enter the amount paid.');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(form.date)) return toast('Enter the date.');
-    var left = paid, months = form.months.map(function (k) {
-      var a = Math.min(remaining(m.id, k), left); left -= a; return { month: k, amount: a }; });
-    if (left > 0) months[months.length - 1].amount += left;
+    /* Sessions are paid first (they were attended), then the months in order; anything over goes to the last line. */
+    var fee = sessionFee(m), left = paid;
+    var sessions = form.sessions.map(function (d) { var a = Math.min(fee, left); left -= a; return { date: d, amount: a }; });
+    var months = form.months.map(function (k) { var a = Math.min(remaining(m.id, k), left); left -= a; return { month: k, amount: a }; });
+    if (left > 0) { if (months.length) months[months.length - 1].amount += left; else sessions[sessions.length - 1].amount += left; }
     var d = due(), n = nextNumber();
     var p = { id: uid(), number: n.number, date: form.date, memberId: m.id, memberNo: m.no == null ? null : m.no,
-      name: fullName(m), email: m.email || '', months: months, reference: form.reference || reference(form.months),
+      name: fullName(m), email: m.email || '', months: months, sessions: sessions,
+      reference: form.reference || reference(form.months, form.sessions),
       amount: paid, outstanding: Math.max(0, d - paid), method: form.method, status: 'issued',
       createdAt: new Date().toISOString(), handedOver: null, emailedAt: null };
     db.payments.push(p); db.settings.next = n.next; save();
@@ -280,7 +324,7 @@
       '<div class="summary"><span>Member</span><span>' + esc(p.name) + '</span></div>' +
       '<div class="summary"><span>Date</span><span>' + R.ukDate(p.date) + '</span></div>' +
       '<div class="summary"><span>Reference</span><span>' + esc(p.reference) + '</span></div>' +
-      p.months.map(function (m) { return '<div class="summary"><span>' + R.monthName(m.month) + '</span><span>' + money(m.amount) + '</span></div>'; }).join('') +
+      R.lines(p).map(function (l) { return '<div class="summary"><span>' + esc(l.label) + '</span><span>' + money(l.amount) + '</span></div>'; }).join('') +
       '<div class="summary"><span>Total paid (' + esc(p.method) + ')</span><b>' + money(p.amount) + '</b></div>' +
       '<div class="summary"><span>Outstanding balance</span><span>' + money(p.outstanding) + '</span></div>' +
       (p.status === 'cancelled' ? '<div class="note" style="margin-top:10px">Cancelled' + (p.cancelReason ? ': ' + esc(p.cancelReason) : '') + '. The treasurer is told in the next handover.</div>' : '') +
@@ -334,7 +378,8 @@
   }
   function renderPaid() {
     if (!paidMonth) paidMonth = monthOf(today());
-    var rows = activeMembers().map(function (m) {
+    var rehearsalMembers = activeMembers().filter(perRehearsal);
+    var rows = activeMembers().filter(function (m) { return !perRehearsal(m); }).map(function (m) {
       var owed = remaining(m.id, paidMonth), st = owed === 0 ? 'paid' : (owed < db.settings.fee ? 'part' : 'unpaid');
       return { m: m, owed: owed, st: st, acc: accountsFor(m)[0] };
     });
@@ -348,7 +393,7 @@
     var shown = rows.filter(function (r) { return paidFilter === 'all' || r.st === paidFilter; });
     if (paidFilter !== 'paid' && rows.some(function (r) { return r.st !== 'paid' && r.acc; }))
       html += '<p class="muted">"In the accounts" is the last payment the treasurer has recorded (including the old Word receipts), so you can see who may have paid before this app.</p>';
-    if (!shown.length) html += '<p class="muted">No one here.</p>';
+    if (!shown.length && !(paidFilter === 'all' && rehearsalMembers.length)) html += '<p class="muted">No one here.</p>';
     else html += '<div class="list">' + shown.map(function (r) {
       var pill = r.st === 'paid' ? '<span class="pill ok">Paid</span>' : r.st === 'part' ? '<span class="pill warn">Owes ' + money(r.owed) + '</span>' : '<span class="pill bad">Not paid</span>';
       var sub = r.acc ? 'In the accounts: ' + R.ukDate(r.acc.date) + ' ' + money(r.acc.amount) : '';
@@ -358,6 +403,13 @@
       return '<div class="item"><div class="main"><div class="t tap" data-mem="' + r.m.id + '">' + esc(fullName(r.m)) + ' ' + pill + '</div>' +
         (sub ? '<div class="s">' + sub + '</div>' : '') + (acts ? '<div>' + acts + '</div>' : '') + '</div></div>';
     }).join('') + '</div>';
+    if (rehearsalMembers.length) {
+      html += '<h3>Pay per rehearsal</h3><p class="muted">' + rehearsalMembers.length + ' member(s) pay for each rehearsal they attend, so they are not in the counts above.</p>';
+      if (paidFilter === 'all') html += '<div class="list">' + rehearsalMembers.map(function (m) {
+        var last = db.payments.filter(function (p) { return p.memberId === m.id && p.status !== 'cancelled'; }).sort(function (a, b) { return b.date.localeCompare(a.date); })[0];
+        return '<div class="item tap" data-mem="' + m.id + '"><div class="main"><div class="t">' + esc(fullName(m)) + ' <span class="pill grey">' + money(m.rehearsalFee) +
+          ' a rehearsal</span></div><div class="s">' + (last ? 'Last paid ' + R.ukDate(last.date) : 'No rehearsal paid on this phone yet') + '</div></div></div>'; }).join('') + '</div>';
+    }
     view.innerHTML = html;
     $('#prev').onclick = function () { paidMonth = addMonths(paidMonth, -1); renderPaid(); };
     $('#nextM').onclick = function () { paidMonth = addMonths(paidMonth, 1); renderPaid(); };
@@ -408,9 +460,11 @@
       if (!m) { m = { id: uid() }; db.members.push(m); added++; }
       m.no = no; m.forename = String(x.forename || '').trim(); m.surname = String(x.surname || '').trim();
       m.email = String(x.email || '').trim(); m.mobile = String(x.mobile || '').trim(); m.active = true;
+      m.rehearsalFee = x.rehearsalFee ? pence(x.rehearsalFee) || 0 : 0;
     });
     db.members.forEach(function (m) { if (m.no != null && !seen[m.no] && m.active) { m.active = false; gone++; } });
     db.accountPayments = (data.payments || []).map(function (p) { return { no: Number(p.no), date: String(p.date).slice(0, 10), amount: pence(p.amount) }; });
+    db.accountMonths = (data.months || []).map(function (a) { return { no: Number(a.no), month: String(a.month).slice(0, 7), amount: pence(a.amount), receipt: String(a.receipt || '') }; });
     db.membersLoaded = new Date().toISOString(); db.exported = data.exported || null;
     if (!db.settings.society && data.society) db.settings.society = data.society;
     save();
@@ -424,6 +478,9 @@
     dialog('<h2>' + (id ? 'Change details' : 'Add a member') + '</h2>' +
       '<label>First name</label><input id="f1" value="' + esc(m.forename) + '"><label>Surname</label><input id="f2" value="' + esc(m.surname) + '">' +
       '<label>Email</label><input id="f3" type="email" value="' + esc(m.email) + '"><label>Mobile</label><input id="f4" type="tel" value="' + esc(m.mobile) + '">' +
+      (!id || m.no == null ? '<label>Pays</label><select id="f5"><option value="">A monthly subscription</option><option value="r"' + (perRehearsal(m) ? ' selected' : '') +
+        '>For each rehearsal</option></select><div id="f6w"' + (perRehearsal(m) ? '' : ' class="hidden"') + '><label>Fee for each rehearsal (&pound;)</label><input id="f6" inputmode="decimal" value="' +
+        (perRehearsal(m) ? pounds(m.rehearsalFee) : '5.00') + '"></div>' : '') +
       (id && m.no != null ? '<p class="muted">This changes the phone only. Tell the treasurer so the accounts can be changed too.</p>' : '') +
       (!id ? '<p class="muted">Tell the treasurer about a new member, so they are added to the accounts before your handover is imported.</p>' : '') +
       '<button class="btn" id="dYes">Save</button>' + (id && m.no == null && !used ? '<button class="btn bad" id="del">Remove</button>' : '') +
@@ -431,9 +488,13 @@
       $('#dYes', d).onclick = function () {
         var f = $('#f1', d).value.trim(), s = $('#f2', d).value.trim();
         if (!f || !s) return toast('Enter the first name and surname.');
+        var fee = 0;
+        if ($('#f5', d) && $('#f5', d).value === 'r') { fee = pence($('#f6', d).value); if (!(fee > 0)) return toast('Enter the fee for each rehearsal.'); }
         if (!id) { m = { id: uid(), no: null, active: true }; db.members.push(m); }
         m.forename = f; m.surname = s; m.email = $('#f3', d).value.trim(); m.mobile = $('#f4', d).value.trim();
+        if ($('#f5', d)) m.rehearsalFee = fee;
         save(); d.close(); render(); };
+      if ($('#f5', d)) $('#f5', d).onchange = function () { $('#f6w', d).classList.toggle('hidden', this.value !== 'r'); };
       if ($('#del', d)) $('#del', d).onclick = function () { db.members = db.members.filter(function (x) { return x.id !== id; }); save(); d.close(); go('members', null, true); };
     });
   }
@@ -445,6 +506,7 @@
       '<div class="summary"><span>Email</span><span>' + esc(m.email || '-') + '</span></div>' +
       '<div class="summary"><span>Mobile</span><span>' + esc(m.mobile || '-') + '</span></div>' +
       '<div class="summary"><span>In the accounts</span><span>' + (m.no == null ? 'Not yet (added on this phone)' : 'Member no. ' + m.no) + '</span></div>' +
+      '<div class="summary"><span>Pays</span><span>' + (perRehearsal(m) ? money(m.rehearsalFee) + ' for each rehearsal' : 'A monthly subscription') + '</span></div>' +
       (m.active ? '' : '<div class="note" style="margin-top:8px">No longer a current member in the accounts.</div>') +
       '<button class="btn" id="pay">Take a payment</button><button class="btn alt" id="edit">Change details</button></div>' +
       '<h3>Payments</h3>';
@@ -461,95 +523,192 @@
   }
 
   /* ---------- handover ---------- */
-  function handoverJson(list, cash) {
+  function handoverJson(list, cash, outs) {
     var s = db.settings;
     return JSON.stringify({
       format: 'society-handover', version: 1, society: s.society, created: new Date().toISOString(), cashTotal: pounds(cash),
+      paidOut: outs.map(function (o) { return { date: o.date, what: o.what, amount: pounds(o.amount) }; }),
+      cashInHand: pounds(cashInHand()),
       payments: list.map(function (p) {
         var o = { number: p.number, date: p.date, memberNo: p.memberNo == null ? (member(p.memberId) || {}).no : p.memberNo,
           name: p.name, forename: (member(p.memberId) || {}).forename || '', surname: (member(p.memberId) || {}).surname || '',
-          mobile: (member(p.memberId) || {}).mobile || '', email: p.email, months: p.months.map(function (m) { return { month: m.month, amount: pounds(m.amount) }; }),
+          mobile: (member(p.memberId) || {}).mobile || '', rehearsalFee: pounds((member(p.memberId) || {}).rehearsalFee || 0),
+          sessions: R.sessionsOf(p).map(function (x) { return { date: x.date, amount: pounds(x.amount) }; }), email: p.email, months: p.months.map(function (m) { return { month: m.month, amount: pounds(m.amount) }; }),
           reference: p.reference, amount: pounds(p.amount), outstanding: pounds(p.outstanding), method: p.method, status: p.status,
-          receipt: 'receipts/' + p.number + '.pdf' };
+          receipt: R.fileName(p, s) };
         if (o.memberNo === undefined) o.memberNo = null;
         if (p.status === 'cancelled') o.cancelReason = p.cancelReason || '';
         return o; })
     }, null, 2);
   }
-  function sendHandover(list, isAgain) {
-    var cash = list.filter(function (p) { return p.status === 'issued' && p.method === 'Cash'; }).reduce(function (s, p) { return s + p.amount; }, 0);
-    var files = [{ name: 'handover.json', data: handoverJson(list, cash) }];
-    var pdfs = list.map(function (p) { return R.pdf(p, db.settings).arrayBuffer().then(function (b) { files.push({ name: 'receipts/' + p.number + '.pdf', data: new Uint8Array(b) }); }); });
-    Promise.all(pdfs).then(function () {
-      var blob = SocietyZip.makeZip(files), s = db.settings;
-      var name = ((s.society || 'Society') + ' payments handover ' + today()).replace(/[\\/:*?"<>|]/g, '') + '.zip';
-      var text = 'Payments handover: ' + list.length + ' receipt(s), ' + list[0].number + ' to ' + list[list.length - 1].number + '. Cash to hand over: ' + money(cash) + '.';
-      shareOrDownload(blob, name, name, text).then(function (how) {
-        if (how === 'cancelled') return;
-        if (how === 'downloaded' && s.treasurerEmail) {
-          dialog('<p>The file <b>' + esc(name) + '</b> is in your downloads. Email it to the treasurer, attaching that file.</p>' +
-            '<button class="btn" id="dYes">Open email to the treasurer</button><button class="btn alt" id="dNo">Done</button>', function (d) {
-            $('#dYes', d).onclick = function () { mailto(s.treasurerEmail, name.replace('.zip', ''), text + '\n\nThe handover file is attached.'); d.close(); if (!isAgain) askMark(list, cash); };
-            $('#dNo', d).onclick = function () { d.close(); if (!isAgain) askMark(list, cash); };
-          });
-        } else if (!isAgain) askMark(list, cash);
-      });
+  /* One file for the treasurer: the receipts (with their PDFs) and any cash paid out. */
+  function sendHandover(list, outs, isAgain) {
+    var st = db.settings;
+    var cash = list.filter(function (p) { return p.status === 'issued' && p.method === 'Cash'; }).reduce(function (t, p) { return t + p.amount; }, 0);
+    var paidOut = outs.reduce(function (t, o) { return t + o.amount; }, 0);
+    /* The handover (a .txt: Android will not share a .zip or .json) and each receipt's PDF, as separate attachments. */
+    var name = ((st.society || 'Society') + ' payments handover ' + today()).replace(/[\\/:*?"<>|]/g, '') + '.txt';
+    var files = [{ name: name, blob: new Blob([handoverJson(list, cash, outs)], { type: 'text/plain' }) }];
+    list.forEach(function (p) { files.push({ name: R.fileName(p, st), blob: R.pdf(p, st) }); });
+    var text = 'Payments handover: ' + (list.length ? list.length + ' receipt(s), ' + list[0].number + (list.length > 1 ? ' to ' + list[list.length - 1].number : '') + '. ' : '') +
+      'Cash taken: ' + money(cash) + '.' + (outs.length ? ' Cash paid out: ' + money(paidOut) + ' (' + outs.length + ' item(s)).' : '') +
+      ' Cash in hand now: ' + money(cashInHand()) + '.';
+    shareFiles(files, name.replace('.txt', ''), text).then(function (how) {
+      if (how === 'cancelled') return;
+      if (how === 'downloaded') {
+        dialog('<p>Your phone saved ' + files.length + ' file(s) to its downloads instead: <b>' + esc(name) + '</b>' + (list.length ? ' and the PDF receipts' : '') +
+          '. Email them all to the treasurer, attaching every one.</p>' +
+          '<button class="btn" id="dYes">Open email to the treasurer</button><button class="btn alt" id="dNo">Done</button>', function (d) {
+          $('#dYes', d).onclick = function () { mailto(st.treasurerEmail || '', name.replace('.txt', ''), text + '\n\nThe handover and the receipts are attached.'); d.close(); if (!isAgain) askMark(list, outs, cash); };
+          $('#dNo', d).onclick = function () { d.close(); if (!isAgain) askMark(list, outs, cash); };
+        });
+      } else if (!isAgain) askMark(list, outs, cash);
     });
   }
-  function askMark(list, cash) {
-    confirmBox('Did the handover go to the treasurer? If so, the ' + list.length + ' receipt(s) will be marked as handed over (' + money(cash) + ' cash).',
+  function askMark(list, outs, cash) {
+    confirmBox('Did the handover go to the treasurer? If so, ' + (list.length ? 'the ' + list.length + ' receipt(s)' : '') + (list.length && outs.length ? ' and ' : '') +
+      (outs.length ? outs.length + ' cash payment(s) out' : '') + ' will be marked as handed over.',
       'Yes, mark them handed over', function () {
         var hid = uid(), at = new Date().toISOString();
         list.forEach(function (p) { if (p.status === 'issued' || !p.handedOver) p.handedOver = at; if (p.status === 'cancelled') p.cancelHandedOver = true; });
-        db.handovers.push({ id: hid, at: at, numbers: list.map(function (p) { return p.number; }), cash: cash });
+        outs.forEach(function (o) { o.handedOver = at; o.handover = hid; });
+        db.handovers.push({ id: hid, at: at, numbers: list.map(function (p) { return p.number; }), outs: outs.map(function (o) { return o.id; }), cash: cash });
         save(); render(); toast('Marked as handed over.');
       });
   }
   function renderHandover() {
-    var list = pendingHandover();
+    var list = pendingHandover(), outs = pendingOut();
+    var paidOut = outs.reduce(function (s, o) { return s + o.amount; }, 0);
     var cash = list.filter(function (p) { return p.status === 'issued' && p.method === 'Cash'; }).reduce(function (s, p) { return s + p.amount; }, 0);
     var other = list.filter(function (p) { return p.status === 'issued' && p.method !== 'Cash'; }).reduce(function (s, p) { return s + p.amount; }, 0);
     var html = '<h2>Hand over to the treasurer</h2>';
     if (overdue()) html += '<div class="note">Some of these have waited more than a week.</div>';
-    if (!list.length) html += '<div class="card"><p>Everything has been handed over.</p></div>';
+    if (!list.length && !outs.length) html += '<div class="card"><p>Everything has been handed over.</p><p class="muted">Cash you should have in hand: ' + money(cashInHand()) + '.</p></div>';
     else {
-      html += '<div class="card"><div class="muted">Cash to hand over</div><div class="big">' + money(cash) + '</div>' +
-        (other ? '<div class="muted">plus ' + money(other) + ' paid by other methods</div>' : '') +
-        '<button class="btn" id="send">Send ' + list.length + ' receipt' + (list.length > 1 ? 's' : '') + ' to the treasurer</button>' +
-        '<p class="muted" style="margin-top:10px">This makes one file with all of them and their PDF receipts. Send it by email' +
+      html += '<div class="card"><div class="summary"><span>Cash taken</span><b>' + money(cash) + '</b></div>' +
+        (outs.length ? '<div class="summary"><span>Cash paid out</span><span>&minus;' + money(paidOut) + '</span></div>' : '') +
+        (other ? '<div class="summary"><span>Paid by other methods</span><span>' + money(other) + '</span></div>' : '') +
+        '<div class="summary"><span>Cash you should have in hand</span><b>' + money(cashInHand()) + '</b></div>' +
+        '<button class="btn" id="send">Send to the treasurer</button>' +
+        '<p class="muted" style="margin-top:10px">This sends the handover and each PDF receipt together. Choose your email app and send them' +
         (db.settings.treasurerEmail ? ' to ' + esc(db.settings.treasurerEmail) : '') + '.</p></div>';
       html += '<div class="list">' + list.map(function (p) {
         return '<div class="item tap" data-id="' + p.id + '"><div class="main"><div class="t">' + esc(p.number) + ' &middot; ' + esc(p.name) + '</div><div class="s">' + R.ukDate(p.date) + ' &middot; ' +
           esc(p.method) + (p.status === 'cancelled' ? ' &middot; <b>cancelled</b>' : '') + '</div></div><div class="amt"' +
-          (p.status === 'cancelled' ? ' style="text-decoration:line-through;color:var(--muted)"' : '') + '>' + money(p.amount) + '</div></div>'; }).join('') + '</div>';
+          (p.status === 'cancelled' ? ' style="text-decoration:line-through;color:var(--muted)"' : '') + '>' + money(p.amount) + '</div></div>'; }).join('') +
+        outs.map(function (o) { return '<div class="item"><div class="main"><div class="t">Paid out &middot; ' + esc(o.what) + '</div><div class="s">' + R.ukDate(o.date) +
+          '</div></div><div class="amt" style="color:var(--bad)">&minus;' + money(o.amount) + '</div></div>'; }).join('') + '</div>';
     }
     if (db.handovers.length) {
       html += '<h3>Earlier handovers</h3><div class="list">' + db.handovers.slice().reverse().slice(0, 20).map(function (h) {
-        return '<div class="item"><div class="main"><div class="t">' + R.ukDate(h.at.slice(0, 10)) + ' &middot; ' + h.numbers.length + ' receipt(s)</div><div class="s">' +
-          esc(h.numbers[0]) + (h.numbers.length > 1 ? ' to ' + esc(h.numbers[h.numbers.length - 1]) : '') + ' &middot; cash ' + money(h.cash) + '</div></div>' +
+        return '<div class="item"><div class="main"><div class="t">' + R.ukDate(h.at.slice(0, 10)) + ' &middot; ' + h.numbers.length + ' receipt(s)' +
+          ((h.outs || []).length ? ', ' + h.outs.length + ' paid out' : '') + '</div><div class="s">' +
+          (h.numbers.length ? esc(h.numbers[0]) + (h.numbers.length > 1 ? ' to ' + esc(h.numbers[h.numbers.length - 1]) : '') + ' &middot; ' : '') + 'cash ' + money(h.cash) + '</div></div>' +
           '<button class="btn small alt" data-again="' + h.id + '">Send again</button></div>'; }).join('') + '</div>' +
         '<p class="muted">Sending again is safe: the accounts never post the same receipt twice.</p>';
     }
     view.innerHTML = html;
-    if ($('#send')) $('#send').onclick = function () { sendHandover(list, false); };
+    if ($('#send')) $('#send').onclick = function () { sendHandover(list, outs, false); };
     $$('[data-id]').forEach(function (el) { el.onclick = function () { go('receipt', el.dataset.id); }; });
     $$('[data-again]').forEach(function (b) { b.onclick = function () {
       var h = db.handovers.find(function (x) { return x.id === b.dataset.again; });
       var again = db.payments.filter(function (p) { return h.numbers.indexOf(p.number) >= 0; }).sort(function (a, c) { return a.number.localeCompare(c.number); });
-      if (again.length) sendHandover(again, true); }; });
+      var againOuts = db.cash.out.filter(function (o) { return (h.outs || []).indexOf(o.id) >= 0; });
+      if (again.length || againOuts.length) sendHandover(again, againOuts, true); }; });
+  }
+
+  /* ---------- cash in hand ---------- */
+  /* What she should be holding: the cash in hand when she started (db.cash.opening, at the start of
+     db.cash.openingDate), plus every cash receipt dated on or after that day, less cash paid out. */
+  function cashReceipts() {
+    var from = db.cash.openingDate || '0000-00-00';
+    return db.payments.filter(function (p) { return p.status === 'issued' && p.method === 'Cash' && p.date >= from; });
+  }
+  function cashMovements() {
+    var rows = [];
+    cashReceipts().forEach(function (p) { rows.push({ date: p.date, at: p.createdAt, text: p.name + ' (' + p.number + ')', amount: p.amount, receipt: p.id }); });
+    db.cash.out.forEach(function (o) { rows.push({ date: o.date, at: o.createdAt, text: o.what, amount: -o.amount, out: o.id, handedOver: o.handedOver }); });
+    rows.sort(function (a, b) { return a.date === b.date ? String(a.at).localeCompare(String(b.at)) : a.date.localeCompare(b.date); });
+    var bal = db.cash.opening || 0;
+    rows.forEach(function (r) { bal += r.amount; r.balance = bal; });
+    return rows;
+  }
+  function cashInHand() { var r = cashMovements(); return r.length ? r[r.length - 1].balance : (db.cash.opening || 0); }
+  var counted = '';
+  function renderCash() {
+    var rows = cashMovements(), have = cashInHand();
+    var html = '<h2>Cash in hand</h2><div class="card"><div class="muted">You should have</div><div class="big">' + money(have) + '</div>' +
+      '<label>Cash you have counted (&pound;)</label><input id="count" inputmode="decimal" placeholder="Count it and enter the total" value="' + esc(counted) + '">' +
+      '<div id="diff" style="margin-top:8px"></div>' +
+      '<div class="row"><button class="btn alt" id="out">Record cash paid out</button><button class="btn alt" id="open">Starting cash</button></div></div>';
+    html += '<h3>Cash in and out</h3><div class="list">';
+    html += rows.slice().reverse().map(function (r) {
+      return '<div class="item' + (r.receipt || r.out ? ' tap' : '') + '"' + (r.receipt ? ' data-r="' + r.receipt + '"' : '') + (r.out ? ' data-o="' + r.out + '"' : '') + '>' +
+        '<div class="main"><div class="t">' + esc(r.text) + '</div><div class="s">' + R.ukDate(r.date) + (r.out ? ' &middot; paid out' + (r.handedOver ? ' &middot; handed over' : '') : '') +
+        ' &middot; then ' + money(r.balance) + '</div></div><div class="amt"' + (r.amount < 0 ? ' style="color:var(--bad)"' : '') + '>' +
+        (r.amount < 0 ? '&minus;' + money(-r.amount) : '+' + money(r.amount)) + '</div></div>'; }).join('');
+    html += '<div class="item"><div class="main"><div class="t">Starting cash</div><div class="s">' +
+      (db.cash.openingDate ? 'At the start of ' + R.ukDate(db.cash.openingDate) : 'Not set: tap Starting cash') + '</div></div><div class="amt">' + money(db.cash.opening || 0) + '</div></div></div>';
+    html += '<p class="muted">Only cash counts here: payments by other methods are not in the tin. Cancelled receipts are left out.</p>';
+    view.innerHTML = html;
+    function diff() {
+      var c = pence($('#count').value), el = $('#diff'); counted = $('#count').value;
+      if (isNaN(c)) { el.innerHTML = ''; return; }
+      var d = c - have;
+      el.innerHTML = d === 0 ? '<span class="pill ok">That matches</span>' : d > 0 ? '<span class="pill warn">' + money(d) + ' more than there should be</span>'
+        : '<span class="pill bad">' + money(-d) + ' short</span>';
+    }
+    $('#count').oninput = diff; diff();
+    $('#out').onclick = function () { editOut(null); };
+    $('#open').onclick = function () {
+      dialog('<h2>Starting cash</h2><p class="muted">The cash you held at the start of a day, before any receipt from this app dated that day or later ' +
+        '(for example, what you had from the Word receipts).</p><label>At the start of</label><input type="date" id="od" value="' + esc(db.cash.openingDate || today()) + '">' +
+        '<label>Cash held then (&pound;)</label><input id="oa" inputmode="decimal" value="' + (db.cash.openingDate ? pounds(db.cash.opening || 0) : '') + '">' +
+        '<button class="btn" id="dYes">Save</button><button class="btn alt" data-close>Cancel</button>', function (d) {
+        $('#dYes', d).onclick = function () {
+          var a = pence($('#oa', d).value), dt = $('#od', d).value;
+          if (isNaN(a) || a < 0) return toast('Enter the cash held, or 0.');
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) return toast('Choose the date.');
+          db.cash.opening = a; db.cash.openingDate = dt; save(); d.close(); render(); };
+      });
+    };
+    $$('[data-r]').forEach(function (el) { el.onclick = function () { go('receipt', el.dataset.r); }; });
+    $$('[data-o]').forEach(function (el) { el.onclick = function () { editOut(el.dataset.o); }; });
+  }
+  function editOut(id) {
+    var o = id ? db.cash.out.find(function (x) { return x.id === id; }) : { date: today(), what: '', amount: 0 };
+    var locked = id && o.handedOver;
+    dialog('<h2>' + (id ? 'Cash paid out' : 'Record cash paid out') + '</h2>' +
+      (locked ? '<p class="muted">This has been handed over to the treasurer, so it cannot be changed here.</p>' : '<p class="muted">Money taken out of the cash: what it was for. Keep the receipt or note for the treasurer.</p>') +
+      '<label>Date</label><input type="date" id="o1" value="' + esc(o.date) + '"' + (locked ? ' disabled' : '') + '>' +
+      '<label>What for</label><input id="o2" value="' + esc(o.what) + '" placeholder="e.g. Hall hire, 10 December"' + (locked ? ' disabled' : '') + '>' +
+      '<label>Amount (&pound;)</label><input id="o3" inputmode="decimal" value="' + (o.amount ? pounds(o.amount) : '') + '"' + (locked ? ' disabled' : '') + '>' +
+      (locked ? '' : '<button class="btn" id="dYes">Save</button>') + (id && !locked ? '<button class="btn bad" id="del">Remove</button>' : '') +
+      '<button class="btn alt" data-close>' + (locked ? 'Close' : 'Cancel') + '</button>', function (d) {
+      if ($('#dYes', d)) $('#dYes', d).onclick = function () {
+        var a = pence($('#o3', d).value), what = $('#o2', d).value.trim(), dt = $('#o1', d).value;
+        if (!what) return toast('Say what it was for.');
+        if (isNaN(a) || a <= 0) return toast('Enter the amount.');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) return toast('Choose the date.');
+        if (!id) { o = { id: uid(), createdAt: new Date().toISOString(), handedOver: null }; db.cash.out.push(o); }
+        o.date = dt; o.what = what; o.amount = a; save(); d.close(); render(); toast('Saved. It goes to the treasurer with your next handover.'); };
+      if ($('#del', d)) $('#del', d).onclick = function () { db.cash.out = db.cash.out.filter(function (x) { return x.id !== id; }); save(); d.close(); render(); };
+    });
   }
 
   /* ---------- settings ---------- */
   function renderSettings() {
     var s = db.settings;
     var f = function (key, label, type, hint) { return '<label>' + label + '</label><input id="s_' + key + '"' + (type ? ' type="' + type + '"' : '') +
-      ' value="' + esc(key === 'fee' ? (s.fee ? pounds(s.fee) : '') : s[key]) + '"' + (hint ? ' placeholder="' + esc(hint) + '"' : '') + '>'; };
+      ' value="' + esc(key === 'fee' || key === 'sessionFee' ? (s[key] ? pounds(s[key]) : '') : s[key]) + '"' + (hint ? ' placeholder="' + esc(hint) + '"' : '') + '>'; };
     var html = (settingsReady() ? '<p><a href="#" id="back">&lsaquo; Back</a></p>' : '<div class="note info"><b>Welcome.</b> Fill in these details once; they go on every receipt. ' +
       'Copy them from one of your Word receipts.</div>') + '<h2>Settings</h2><div class="card">' +
       f('society', 'Society name (short)', '', 'e.g. Shades of Music') +
       f('heading', 'Receipt heading', '', 'e.g. SHADES OF MUSIC CHOIR') +
       f('subtitle', 'Receipt title') +
       f('feeDescription', 'Description of the fee', '', 'e.g. Shades of Music Choir Membership Fee') +
+      f('rehearsalDescription', 'Description of the rehearsal fee', '', rehearsalDescription()) +
+      f('sessionFee', 'Fee for one rehearsal session (&pound;)', '', '5.00') +
       '<div class="row"><div>' + f('fee', 'Monthly fee (&pound;)', '', '17.00') + '</div><div>' +
       '<label>Usual method</label><select id="s_method">' + METHODS.map(function (x) { return '<option' + (x === s.method ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select></div></div>' +
       '<div class="row"><div>' + f('prefix', 'Receipt numbers start', '', 'SOM-2026-') + '</div><div>' + f('next', 'Next number', 'number', '61') + '</div></div>' +
@@ -571,14 +730,18 @@
     $('#s_prefix').oninput = preview; $('#s_next').oninput = preview; preview();
     if ($('#back')) $('#back').onclick = function (e) { e.preventDefault(); go('pay'); };
     $('#saveS').onclick = function () {
-      ['society', 'heading', 'subtitle', 'feeDescription', 'prefix', 'contactEmail', 'contactPhone', 'signature', 'thanks', 'treasurerEmail']
+      ['society', 'heading', 'subtitle', 'feeDescription', 'rehearsalDescription', 'prefix', 'contactEmail', 'contactPhone', 'signature', 'thanks', 'treasurerEmail']
         .forEach(function (k) { s[k] = $('#s_' + k).value.trim(); });
       s.method = $('#s_method').value;
       var fee = pence($('#s_fee').value), next = parseInt($('#s_next').value, 10);
       if (isNaN(fee) || fee <= 0) return toast('Enter the monthly fee.');
       if (!(next > 0)) return toast('Enter the next receipt number.');
       if (!s.heading || !s.prefix) return toast('Enter the receipt heading and how receipt numbers start.');
-      s.fee = fee; s.next = next; save(); toast('Saved.');
+      /* SOM-2026 followed by 0062 would read SOM-20260062: keep the number apart. */
+      if (/[0-9A-Za-z]$/.test(s.prefix)) s.prefix += '-';
+      var sf = pence($('#s_sessionFee').value);
+      if (isNaN(sf) || sf <= 0) return toast('Enter the fee for one rehearsal session.');
+      s.fee = fee; s.next = next; s.sessionFee = sf; save(); toast('Saved.');
       go(db.members.length ? 'pay' : 'members', null, true);
     };
     $('#backup').onclick = function () {

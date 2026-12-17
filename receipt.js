@@ -11,6 +11,25 @@
   function ukDate(iso) { var p = iso.split('-'); return p[2] + '.' + p[1] + '.' + p[0]; }
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   function monthName(key) { var p = key.split('-'); return MONTHS[Number(p[1]) - 1] + ' ' + p[0]; }
+  function longDate(iso) { var p = iso.split('-'); return Number(p[2]) + ' ' + MONTHS[Number(p[1]) - 1] + ' ' + p[0]; }
+  /* The rehearsal sessions on a receipt, each with its amount (receipts from before 17 December 2026 kept dates only). */
+  function sessionsOf(r) {
+    if (r.sessions) return r.sessions;
+    var d = r.rehearsals || [];
+    if (!d.length) return [];
+    var each = Math.floor(r.amount / d.length);
+    return d.map(function (x, i) { return { date: x, amount: i === d.length - 1 ? r.amount - each * (d.length - 1) : each }; });
+  }
+  function onlySessions(r) { return !r.months.length && sessionsOf(r).length > 0; }
+  function rehearsalDescription(s) {
+    return s.rehearsalDescription || (s.feeDescription || 'Membership Fee').replace(/Membership Fee/i, 'Rehearsal Fee');
+  }
+  /* The receipt's lines: a month each, then a rehearsal session each. The first line of each kind carries its description. */
+  function lines(r, s) {
+    s = s || {};
+    var out = r.months.map(function (m, i) { return { label: monthName(m.month), amount: m.amount, desc: i === 0 ? (s.feeDescription || 'Membership Fee') : '' }; });
+    return out.concat(sessionsOf(r).map(function (x, i) { return { label: 'Rehearsal ' + longDate(x.date), amount: x.amount, desc: i === 0 ? rehearsalDescription(s) : '' }; }));
+  }
 
   function pdf(r, s) {
     var J = global.jspdf.jsPDF;
@@ -47,15 +66,14 @@
     y += 12; doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.text('Payment Summary', L, y);
     y += 3;
     var c1 = L, c2 = 86, c3 = 140;
-    header([['Description', c1], ['Month', c2], ['Amount', c3]]);
+    header([['Description', c1], [onlySessions(r) ? 'Rehearsal' : (sessionsOf(r).length ? 'For' : 'Month'), c2], ['Amount', c3]]);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-    var desc = doc.splitTextToSize(s.feeDescription || 'Membership Fee', c2 - c1 - 3);
-    r.months.forEach(function (m, i) {
-      var lines = i === 0 ? desc : [];
-      var h = Math.max(rowH, lines.length * 4 + 3);
+    lines(r, s).forEach(function (m) {
+      var descLines = m.desc ? doc.splitTextToSize(m.desc, c2 - c1 - 3) : [];
+      var h = Math.max(rowH, descLines.length * 4 + 3);
       doc.rect(c1, y, c2 - c1, h); doc.rect(c2, y, c3 - c2, h); doc.rect(c3, y, R - c3, h);
-      if (lines.length) doc.text(lines, c1 + 1.5, y + 4.3);
-      doc.text(monthName(m.month), c2 + 1.5, y + h / 2 + 1.3);
+      if (descLines.length) doc.text(descLines, c1 + 1.5, y + 4.3);
+      doc.text(m.label, c2 + 1.5, y + h / 2 + 1.3);
       doc.text(money(m.amount), c3 + 1.5, y + h / 2 + 1.3);
       y += h;
     });
@@ -80,25 +98,25 @@
 
   function text(r, s) {
     var first = (r.name || '').split(' ')[0];
-    var lines = [];
-    lines.push('Dear ' + first + ',', '');
-    if (r.status === 'cancelled') lines.push('Please disregard receipt ' + r.number + ': it has been cancelled' + (r.cancelReason ? ' (' + r.cancelReason + ')' : '') + '.', '');
-    else lines.push('Thank you for your payment. Your receipt is below.', '');
-    lines.push(s.heading || '', s.subtitle || '', '');
-    lines.push('Receipt Number: ' + r.number, 'Date of Issue: ' + ukDate(r.date), 'Reference: ' + r.reference,
+    var out = [];
+    out.push('Dear ' + first + ',', '');
+    if (r.status === 'cancelled') out.push('Please disregard receipt ' + r.number + ': it has been cancelled' + (r.cancelReason ? ' (' + r.cancelReason + ')' : '') + '.', '');
+    else out.push('Thank you for your payment. Your receipt is below.', '');
+    out.push(s.heading || '', s.subtitle || '', '');
+    out.push('Receipt Number: ' + r.number, 'Date of Issue: ' + ukDate(r.date), 'Reference: ' + r.reference,
       'Payment Method: ' + r.method, 'Member Name: ' + r.name, '');
-    r.months.forEach(function (m) { lines.push(monthName(m.month) + ': ' + money(m.amount)); });
-    lines.push('Total Paid: ' + money(r.amount), 'Outstanding Balance: ' + money(r.outstanding), '');
-    lines.push('Issued by ' + (s.signature || ''));
-    if (s.contactEmail) lines.push('Contact Email: ' + s.contactEmail);
-    if (s.contactPhone) lines.push('Contact Phone: ' + s.contactPhone);
-    lines.push('', s.thanks || '');
-    return lines.join('\n');
+    lines(r, s).forEach(function (m) { out.push(m.label + ': ' + money(m.amount)); });
+    out.push('Total Paid: ' + money(r.amount), 'Outstanding Balance: ' + money(r.outstanding), '');
+    out.push('Issued by ' + (s.signature || ''));
+    if (s.contactEmail) out.push('Contact Email: ' + s.contactEmail);
+    if (s.contactPhone) out.push('Contact Phone: ' + s.contactPhone);
+    out.push('', s.thanks || '');
+    return out.join('\n');
   }
 
   function fileName(r, s) {
     return ((s.society || 'Receipt') + ' Receipt ' + r.number).replace(/[\\/:*?"<>|]/g, '') + '.pdf';
   }
 
-  global.Receipt = { pdf: pdf, text: text, money: money, ukDate: ukDate, monthName: monthName, fileName: fileName };
+  global.Receipt = { pdf: pdf, text: text, money: money, ukDate: ukDate, monthName: monthName, longDate: longDate, lines: lines, sessionsOf: sessionsOf, fileName: fileName };
 })(this);
