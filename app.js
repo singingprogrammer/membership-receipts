@@ -16,7 +16,7 @@
         fee: 0, prefix: '', next: 1, digits: 4, contactEmail: '', contactPhone: '', signature: '', thanks: '',
         treasurerEmail: '', method: 'Cash', sessionFee: 500 },
       members: [], accountPayments: [], accountMonths: [], payments: [], handovers: [], membersLoaded: null, exported: null,
-      cash: { opening: 0, openingDate: null, out: [] }
+      cash: { opening: 0, openingDate: null, out: [] }, registers: []
     };
   }
   var db;
@@ -99,7 +99,7 @@
     var oldest = p.reduce(function (o, x) { return x.createdAt < o ? x.createdAt : o; }, p[0].createdAt);
     return (Date.now() - new Date(oldest).getTime()) > 7 * 864e5; }
   function pendingOut() { return db.cash.out.filter(function (o) { return !o.handedOver; }).sort(function (a, b) { return a.date.localeCompare(b.date); }); }
-  function badge() { var n = pendingHandover().length + pendingOut().length, b = $('#handBadge');
+  function badge() { var n = pendingHandover().length + pendingOut().length + pendingRegisters().length, b = $('#handBadge');
     b.textContent = n; b.classList.toggle('hidden', n === 0); }
   function monthsReference(months) {
     if (!months.length) return '';
@@ -167,6 +167,7 @@
     else if (t === 'members') renderMembers();
     else if (t === 'handover') renderHandover();
     else if (t === 'cash') renderCash();
+    else if (t === 'register') renderRegister();
     else renderPay(s);
     badge();
   }
@@ -509,6 +510,8 @@
       '<div class="summary"><span>Pays</span><span>' + (perRehearsal(m) ? money(m.rehearsalFee) + ' for each rehearsal' : 'A monthly subscription') + '</span></div>' +
       (m.active ? '' : '<div class="note" style="margin-top:8px">No longer a current member in the accounts.</div>') +
       '<button class="btn" id="pay">Take a payment</button><button class="btn alt" id="edit">Change details</button></div>' +
+      (function () { var d = attendedDates(id); return '<h3>Rehearsals attended</h3><p class="muted">' + (d.length ? d.length + ': ' +
+        d.slice(0, 8).map(function (x) { return R.ukDate(x); }).join(', ') + (d.length > 8 ? ' and earlier' : '') : 'None on the register yet.') + '</p>'; })() +
       '<h3>Payments</h3>';
     html += hist.length ? '<div class="list">' + hist.map(function (h) {
       if (h.p) return '<div class="item tap" data-id="' + h.p.id + '"><div class="main"><div class="t">' + esc(h.p.number) + ' &middot; ' + R.ukDate(h.p.date) +
@@ -523,9 +526,12 @@
   }
 
   /* ---------- handover ---------- */
-  function handoverJson(list, cash, outs) {
+  function handoverJson(list, cash, outs, regs) {
     var s = db.settings;
     return JSON.stringify({
+      attendance: (regs || []).map(function (r) { return { date: r.date, present: r.present.map(function (id) {
+        var m = member(id) || { forename: '?', surname: '' };
+        return { memberNo: m.no == null ? null : m.no, name: fullName(m), firstFree: r.free.indexOf(id) >= 0 }; }) }; }),
       format: 'society-handover', version: 1, society: s.society, created: new Date().toISOString(), cashTotal: pounds(cash),
       paidOut: outs.map(function (o) { return { date: o.date, what: o.what, amount: pounds(o.amount) }; }),
       cashInHand: pounds(cashInHand()),
@@ -542,48 +548,52 @@
     }, null, 2);
   }
   /* One file for the treasurer: the receipts (with their PDFs) and any cash paid out. */
-  function sendHandover(list, outs, isAgain) {
+  function sendHandover(list, outs, isAgain, regs) {
+    regs = regs || [];
     var st = db.settings;
     var cash = list.filter(function (p) { return p.status === 'issued' && p.method === 'Cash'; }).reduce(function (t, p) { return t + p.amount; }, 0);
     var paidOut = outs.reduce(function (t, o) { return t + o.amount; }, 0);
     /* The handover (a .txt: Android will not share a .zip or .json) and each receipt's PDF, as separate attachments. */
     var name = ((st.society || 'Society') + ' payments handover ' + today()).replace(/[\\/:*?"<>|]/g, '') + '.txt';
-    var files = [{ name: name, blob: new Blob([handoverJson(list, cash, outs)], { type: 'text/plain' }) }];
+    var files = [{ name: name, blob: new Blob([handoverJson(list, cash, outs, regs)], { type: 'text/plain' }) }];
     list.forEach(function (p) { files.push({ name: R.fileName(p, st), blob: R.pdf(p, st) }); });
     var text = 'Payments handover: ' + (list.length ? list.length + ' receipt(s), ' + list[0].number + (list.length > 1 ? ' to ' + list[list.length - 1].number : '') + '. ' : '') +
       'Cash taken: ' + money(cash) + '.' + (outs.length ? ' Cash paid out: ' + money(paidOut) + ' (' + outs.length + ' item(s)).' : '') +
-      ' Cash in hand now: ' + money(cashInHand()) + '.';
+      ' Cash in hand now: ' + money(cashInHand()) + '.' + (regs.length ? ' Registers: ' + regs.map(function (r) { return R.ukDate(r.date) + ' (' + r.present.length + ')'; }).join(', ') + '.' : '');
     shareFiles(files, name.replace('.txt', ''), text).then(function (how) {
       if (how === 'cancelled') return;
       if (how === 'downloaded') {
         dialog('<p>Your phone saved ' + files.length + ' file(s) to its downloads instead: <b>' + esc(name) + '</b>' + (list.length ? ' and the PDF receipts' : '') +
           '. Email them all to the treasurer, attaching every one.</p>' +
           '<button class="btn" id="dYes">Open email to the treasurer</button><button class="btn alt" id="dNo">Done</button>', function (d) {
-          $('#dYes', d).onclick = function () { mailto(st.treasurerEmail || '', name.replace('.txt', ''), text + '\n\nThe handover and the receipts are attached.'); d.close(); if (!isAgain) askMark(list, outs, cash); };
-          $('#dNo', d).onclick = function () { d.close(); if (!isAgain) askMark(list, outs, cash); };
+          $('#dYes', d).onclick = function () { mailto(st.treasurerEmail || '', name.replace('.txt', ''), text + '\n\nThe handover and the receipts are attached.'); d.close(); if (!isAgain) askMark(list, outs, cash, regs); };
+          $('#dNo', d).onclick = function () { d.close(); if (!isAgain) askMark(list, outs, cash, regs); };
         });
-      } else if (!isAgain) askMark(list, outs, cash);
+      } else if (!isAgain) askMark(list, outs, cash, regs);
     });
   }
-  function askMark(list, outs, cash) {
+  function askMark(list, outs, cash, regs) {
+    regs = regs || [];
     confirmBox('Did the handover go to the treasurer? If so, ' + (list.length ? 'the ' + list.length + ' receipt(s)' : '') + (list.length && outs.length ? ' and ' : '') +
-      (outs.length ? outs.length + ' cash payment(s) out' : '') + ' will be marked as handed over.',
+      (outs.length ? outs.length + ' cash payment(s) out' : '') + ((list.length || outs.length) && regs.length ? ' and ' : '') +
+      (regs.length ? regs.length + ' register(s)' : '') + ' will be marked as handed over.',
       'Yes, mark them handed over', function () {
         var hid = uid(), at = new Date().toISOString();
         list.forEach(function (p) { if (p.status === 'issued' || !p.handedOver) p.handedOver = at; if (p.status === 'cancelled') p.cancelHandedOver = true; });
         outs.forEach(function (o) { o.handedOver = at; o.handover = hid; });
+        regs.forEach(function (r) { r.handedOverAt = at; });
         db.handovers.push({ id: hid, at: at, numbers: list.map(function (p) { return p.number; }), outs: outs.map(function (o) { return o.id; }), cash: cash });
         save(); render(); toast('Marked as handed over.');
       });
   }
   function renderHandover() {
-    var list = pendingHandover(), outs = pendingOut();
+    var list = pendingHandover(), outs = pendingOut(), regs = pendingRegisters();
     var paidOut = outs.reduce(function (s, o) { return s + o.amount; }, 0);
     var cash = list.filter(function (p) { return p.status === 'issued' && p.method === 'Cash'; }).reduce(function (s, p) { return s + p.amount; }, 0);
     var other = list.filter(function (p) { return p.status === 'issued' && p.method !== 'Cash'; }).reduce(function (s, p) { return s + p.amount; }, 0);
     var html = '<h2>Hand over to the treasurer</h2>';
     if (overdue()) html += '<div class="note">Some of these have waited more than a week.</div>';
-    if (!list.length && !outs.length) html += '<div class="card"><p>Everything has been handed over.</p><p class="muted">Cash you should have in hand: ' + money(cashInHand()) + '.</p></div>';
+    if (!list.length && !outs.length && !regs.length) html += '<div class="card"><p>Everything has been handed over.</p><p class="muted">Cash you should have in hand: ' + money(cashInHand()) + '.</p></div>';
     else {
       html += '<div class="card"><div class="summary"><span>Cash taken</span><b>' + money(cash) + '</b></div>' +
         (outs.length ? '<div class="summary"><span>Cash paid out</span><span>&minus;' + money(paidOut) + '</span></div>' : '') +
@@ -597,7 +607,9 @@
           esc(p.method) + (p.status === 'cancelled' ? ' &middot; <b>cancelled</b>' : '') + '</div></div><div class="amt"' +
           (p.status === 'cancelled' ? ' style="text-decoration:line-through;color:var(--muted)"' : '') + '>' + money(p.amount) + '</div></div>'; }).join('') +
         outs.map(function (o) { return '<div class="item"><div class="main"><div class="t">Paid out &middot; ' + esc(o.what) + '</div><div class="s">' + R.ukDate(o.date) +
-          '</div></div><div class="amt" style="color:var(--bad)">&minus;' + money(o.amount) + '</div></div>'; }).join('') + '</div>';
+          '</div></div><div class="amt" style="color:var(--bad)">&minus;' + money(o.amount) + '</div></div>'; }).join('') +
+        regs.map(function (r) { return '<div class="item"><div class="main"><div class="t">Register &middot; ' + R.longDate(r.date) + '</div><div class="s">' +
+          r.present.length + ' present' + (r.handedOverAt ? ' (changed since it was handed over)' : '') + '</div></div></div>'; }).join('') + '</div>';
     }
     if (db.handovers.length) {
       html += '<h3>Earlier handovers</h3><div class="list">' + db.handovers.slice().reverse().slice(0, 20).map(function (h) {
@@ -608,13 +620,90 @@
         '<p class="muted">Sending again is safe: the accounts never post the same receipt twice.</p>';
     }
     view.innerHTML = html;
-    if ($('#send')) $('#send').onclick = function () { sendHandover(list, outs, false); };
+    if ($('#send')) $('#send').onclick = function () { sendHandover(list, outs, false, regs); };
     $$('[data-id]').forEach(function (el) { el.onclick = function () { go('receipt', el.dataset.id); }; });
     $$('[data-again]').forEach(function (b) { b.onclick = function () {
       var h = db.handovers.find(function (x) { return x.id === b.dataset.again; });
       var again = db.payments.filter(function (p) { return h.numbers.indexOf(p.number) >= 0; }).sort(function (a, c) { return a.number.localeCompare(c.number); });
       var againOuts = db.cash.out.filter(function (o) { return (h.outs || []).indexOf(o.id) >= 0; });
       if (again.length || againOuts.length) sendHandover(again, againOuts, true); }; });
+  }
+
+  /* ---------- the register ---------- */
+  /* db.registers: one per rehearsal date: { date, present: [memberId], free: [memberId], updatedAt, handedOverAt }.
+     A register changed after its last handover goes to the treasurer in the next one, and replaces the one the
+     accounts had for that date. */
+  function register(date, make) {
+    var r = db.registers.find(function (x) { return x.date === date; });
+    if (!r && make) { r = { date: date, present: [], free: [], updatedAt: null, handedOverAt: null }; db.registers.push(r); }
+    return r;
+  }
+  function pendingRegisters() { return db.registers.filter(function (r) { return r.updatedAt && (!r.handedOverAt || r.updatedAt > r.handedOverAt); })
+    .sort(function (a, b) { return a.date.localeCompare(b.date); }); }
+  function sessionPaid(memberId, date) {
+    return db.payments.some(function (p) { return p.memberId === memberId && p.status !== 'cancelled' &&
+      R.sessionsOf(p).some(function (x) { return x.date === date; }); });
+  }
+  function attendedDates(memberId) { return db.registers.filter(function (r) { return r.present.indexOf(memberId) >= 0; })
+    .map(function (r) { return r.date; }).sort().reverse(); }
+  var regDate = null, regQuery = '';
+  function renderRegister() {
+    if (!regDate) regDate = today();
+    var r = register(regDate, false) || { present: [], free: [] };
+    var q = normal(regQuery), month = monthOf(regDate);
+    var list = activeMembers().filter(function (m) { return !q || normal(fullName(m)).indexOf(q) >= 0; });
+    var html = '<h2>Register</h2><div class="card"><div class="row" style="align-items:flex-end"><div><label>Rehearsal on</label>' +
+      '<input type="date" id="rdate" value="' + regDate + '"></div><div style="flex:0 0 auto;text-align:center"><div class="big">' + r.present.length +
+      '</div><div class="muted">present</div></div></div>' +
+      '<input id="rq" placeholder="Search" value="' + esc(regQuery) + '" style="margin-top:12px"></div>';
+    html += '<p class="muted">Tap a name to mark them present. ' + R.monthName(month).split(' ')[0] + ' shows whether their subscription is paid.</p>';
+    html += '<div class="list">' + list.map(function (m) {
+      var here = r.present.indexOf(m.id) >= 0, free = r.free.indexOf(m.id) >= 0, info = '', acts = '';
+      if (perRehearsal(m)) {
+        if (free) info = '<span class="pill grey">First session, free</span>';
+        else if (sessionPaid(m.id, regDate)) info = '<span class="pill ok">' + money(m.rehearsalFee) + ' paid</span>';
+        else if (here) { info = '<span class="pill warn">' + money(m.rehearsalFee) + ' to pay</span>';
+          acts = '<button class="btn small" data-take="' + m.id + '">Take ' + money(m.rehearsalFee) + '</button>'; }
+        else info = '<span class="pill grey">' + money(m.rehearsalFee) + ' a rehearsal</span>';
+      } else {
+        var owed = remaining(m.id, month);
+        if (free) info = '<span class="pill grey">First session, free</span>';
+        else info = owed === 0 ? '<span class="pill ok">' + shortMonth(month) + ' paid</span>' : owed < db.settings.fee ?
+          '<span class="pill warn">' + shortMonth(month) + ' owes ' + money(owed) + '</span>' : '<span class="pill bad">' + shortMonth(month) + ' not paid</span>';
+        if (here && owed > 0 && !free) acts = '<button class="btn small alt" data-pay="' + m.id + '">Take payment</button>';
+      }
+      /* First session free: only for someone with no payment yet. */
+      var newcomer = !db.payments.some(function (p) { return p.memberId === m.id && p.status !== 'cancelled'; }) && !accountsFor(m).length;
+      if (here && (free || (newcomer && !sessionPaid(m.id, regDate))))
+        acts += '<button class="btn small alt" data-free="' + m.id + '">' + (free ? 'Not free after all' : 'First session, free') + '</button>';
+      return '<div class="item" style="display:block"><div class="tap" data-tick="' + m.id + '" style="display:flex;gap:12px;align-items:center">' +
+        '<span style="width:26px;height:26px;border-radius:7px;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;font-weight:700;' +
+        (here ? 'background:var(--navy);color:#fff">&#10003;' : 'border:2px solid var(--line)">') + '</span>' +
+        '<div style="min-width:0;flex:1"><div class="t">' + esc(fullName(m)) + '</div><div>' + info + '</div></div></div>' +
+        (acts ? '<div style="margin-left:38px">' + acts + '</div>' : '') + '</div>';
+    }).join('') + '</div>';
+    html += '<button class="btn alt" id="radd">Someone new: add a member</button>';
+    var past = db.registers.filter(function (x) { return x.present.length; }).sort(function (a, b) { return b.date.localeCompare(a.date); }).slice(0, 12);
+    if (past.length) html += '<h3>Earlier registers</h3><div class="list">' + past.map(function (x) {
+      return '<div class="item tap" data-day="' + x.date + '"><div class="main"><div class="t">' + R.longDate(x.date) + '</div><div class="s">' + x.present.length + ' present' +
+        (x.free.length ? ', ' + x.free.length + ' free' : '') + (x.handedOverAt && x.updatedAt <= x.handedOverAt ? ' &middot; handed over' : ' &middot; not handed over') + '</div></div></div>'; }).join('') + '</div>';
+    view.innerHTML = html;
+    $('#rdate').onchange = function () { regDate = this.value || today(); renderRegister(); };
+    $('#rq').oninput = function () { regQuery = this.value; var pos = this.selectionStart; renderRegister(); var i = $('#rq'); i.focus(); i.setSelectionRange(pos, pos); };
+    $$('[data-tick]').forEach(function (el) { el.onclick = function () {
+      var x = register(regDate, true), id = el.dataset.tick, i = x.present.indexOf(id);
+      if (i >= 0) { x.present.splice(i, 1); x.free = x.free.filter(function (f) { return f !== id; }); } else x.present.push(id);
+      x.updatedAt = new Date().toISOString(); save(); renderRegister(); }; });
+    $$('[data-free]').forEach(function (el) { el.onclick = function () {
+      var x = register(regDate, true), id = el.dataset.free, i = x.free.indexOf(id);
+      if (i >= 0) x.free.splice(i, 1); else x.free.push(id);
+      x.updatedAt = new Date().toISOString(); save(); renderRegister(); }; });
+    $$('[data-take]').forEach(function (el) { el.onclick = function () {
+      form = newForm(el.dataset.take); form.date = regDate; form.sessions = [regDate]; go('pay', el.dataset.take); }; });
+    $$('[data-pay]').forEach(function (el) { el.onclick = function () { form = newForm(el.dataset.pay); form.months = [month];
+      if (remaining(el.dataset.pay, month) === 0) form.months = defaultMonths(el.dataset.pay); go('pay', el.dataset.pay); }; });
+    $$('[data-day]').forEach(function (el) { el.onclick = function () { regDate = el.dataset.day; regQuery = ''; renderRegister(); }; });
+    $('#radd').onclick = function () { editMember(null); };
   }
 
   /* ---------- cash in hand ---------- */

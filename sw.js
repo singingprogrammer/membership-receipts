@@ -1,5 +1,5 @@
 /* Keeps the app working without signal. Change VERSION when any file changes, so phones pick up the new copy. */
-var VERSION = 'membership-receipts-20261217-193235';
+var VERSION = 'membership-receipts-20261220-110530';
 var FILES = ['./', 'index.html', 'app.js', 'receipt.js', 'jspdf.umd.min.js', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 self.addEventListener('install', function (e) {
